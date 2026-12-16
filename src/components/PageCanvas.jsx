@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { clamp, estimateTextHeight, hexToRgba, norm360, viewSize } from '../lib/coords.js'
+import { clamp, estimateTextHeight, hexToRgba, makeLineGeom, norm360, viewSize } from '../lib/coords.js'
 import { startRender } from '../lib/pdfjs.js'
 
 export const FONT_CSS = {
@@ -75,16 +75,18 @@ export default function PageCanvas(props) {
     const dx = (e.clientX - d.startX) / L.scale
     const dy = (e.clientY - d.startY) / L.scale
 
-    if (d.mode === 'draw') {
+    if (d.mode === 'draw' || d.mode === 'line') {
       const r = L.layerRef.current.getBoundingClientRect()
       const px = clamp((e.clientX - r.left) / L.scale, 0, W)
       const py = clamp((e.clientY - r.top) / L.scale, 0, H)
-      setPreview({
+      const rect = {
         x: Math.min(d.startX, px),
         y: Math.min(d.startY, py),
         w: Math.abs(px - d.startX),
         h: Math.abs(py - d.startY),
-      })
+      }
+      if (d.mode === 'line') setPreview({ kind: 'line', x1: d.startX, y1: d.startY, x2: px, y2: py, ...rect })
+      else setPreview({ kind: 'rect', ...rect, highlight: !!d.highlight })
       return
     }
 
@@ -137,7 +139,7 @@ export default function PageCanvas(props) {
     const d = dragRef.current
     if (!d) return
     const L = live.current
-    if (d.mode === 'draw') {
+    if (d.mode === 'draw' || d.mode === 'line') {
       setPreview(null)
       if (e.type === 'pointercancel') {
         L.onToolDone()
@@ -147,21 +149,44 @@ export default function PageCanvas(props) {
       const r = L.layerRef.current.getBoundingClientRect()
       const px = clamp((e.clientX - r.left) / L.scale, 0, L.vs.width)
       const py = clamp((e.clientY - r.top) / L.scale, 0, L.vs.height)
-      const rect = {
-        x: Math.min(d.startX, px),
-        y: Math.min(d.startY, py),
-        w: Math.abs(px - d.startX),
-        h: Math.abs(py - d.startY),
-      }
-      if (rect.w >= 6 && rect.h >= 6) {
-        L.onAddAnn({
-          type: 'rect',
-          ...rect,
-          color: L.rectStyle.color,
-          opacity: L.rectStyle.opacity,
-          borderColor: null,
-          borderWidth: 0,
-        })
+      if (d.mode === 'line') {
+        if (Math.hypot(px - d.startX, py - d.startY) >= 5) {
+          const style = L.lineStyle || {}
+          L.onAddAnn({
+            type: 'line',
+            ...makeLineGeom(d.startX, d.startY, px, py),
+            color: style.color || '#dc2626',
+            opacity: style.opacity ?? 1,
+            thickness: Math.max(0.5, Number(style.thickness) || 2),
+          })
+        }
+      } else {
+        const rect = {
+          x: Math.min(d.startX, px),
+          y: Math.min(d.startY, py),
+          w: Math.abs(px - d.startX),
+          h: Math.abs(py - d.startY),
+        }
+        if (d.highlight && rect.w >= 4 && rect.h >= 4) {
+          const style = L.highlightStyle || {}
+          L.onAddAnn({
+            type: 'rect',
+            ...rect,
+            color: style.color || '#fde047',
+            opacity: style.opacity ?? 0.4,
+            borderColor: null,
+            borderWidth: 0,
+          })
+        } else if (!d.highlight && rect.w >= 6 && rect.h >= 6) {
+          L.onAddAnn({
+            type: 'rect',
+            ...rect,
+            color: L.rectStyle.color,
+            opacity: L.rectStyle.opacity,
+            borderColor: L.rectStyle.borderColor || null,
+            borderWidth: Number(L.rectStyle.borderWidth) || 0,
+          })
+        }
       }
       L.onToolDone()
     }
@@ -201,8 +226,8 @@ export default function PageCanvas(props) {
       startX: e.clientX,
       startY: e.clientY,
       orig: { x: ann.x, y: ann.y, w: ann.w, h: ann.h, type: ann.type, text: ann.text, fontSize: ann.fontSize },
-      minW: ann.type === 'text' ? 40 : 10,
-      minH: 10,
+      minW: ann.type === 'text' ? 40 : ann.type === 'line' ? 4 : 10,
+      minH: ann.type === 'line' ? 4 : 10,
       snapped: false,
     }
     window.addEventListener('pointermove', onWindowMove)
@@ -249,6 +274,14 @@ export default function PageCanvas(props) {
 
     if (L.tool === 'rect') {
       startInteraction({ mode: 'draw', startX: px, startY: py })
+      return
+    }
+    if (L.tool === 'highlight') {
+      startInteraction({ mode: 'draw', startX: px, startY: py, highlight: true })
+      return
+    }
+    if (L.tool === 'line') {
+      startInteraction({ mode: 'line', startX: px, startY: py })
     }
   }
 
@@ -274,6 +307,37 @@ export default function PageCanvas(props) {
         {anns.map((a) => {
           const selected = a.id === selectedAnnId
           const base = { position: 'absolute', left: a.x * scale, top: a.y * scale }
+
+          if (a.type === 'line') {
+            const wPx = Math.max(1, a.w * scale)
+            const hPx = Math.max(1, a.h * scale)
+            const stroke = Math.max(1, (Number(a.thickness) || 2) * scale)
+            return (
+              <div
+                key={a.id}
+                className={`ann ann-line${selected ? ' selected' : ''}`}
+                style={{ ...base, width: wPx, height: hPx, opacity: a.opacity ?? 1 }}
+                onPointerDown={(e) => handleAnnDown(e, a)}
+              >
+                <svg width={wPx} height={hPx} aria-hidden="true">
+                  <line
+                    x1={(a.u1 ?? 0) * wPx}
+                    y1={(a.v1 ?? 0) * hPx}
+                    x2={(a.u2 ?? 1) * wPx}
+                    y2={(a.v2 ?? 1) * hPx}
+                    stroke={a.color || '#dc2626'}
+                    strokeWidth={stroke}
+                    strokeLinecap="round"
+                  />
+                </svg>
+                {selected &&
+                  canEdit &&
+                  CORNERS.map((h) => (
+                    <span key={h} className={`handle handle-${h}`} onPointerDown={(e) => handleResizeDown(e, a, h)} />
+                  ))}
+              </div>
+            )
+          }
 
           if (a.type === 'text') {
             return (
@@ -360,7 +424,21 @@ export default function PageCanvas(props) {
           return null
         })}
 
-        {preview && (
+        {preview && preview.kind === 'line' && (
+          <svg className="ann-preview-line" width={cssW} height={cssH} aria-hidden="true">
+            <line
+              x1={preview.x1 * scale}
+              y1={preview.y1 * scale}
+              x2={preview.x2 * scale}
+              y2={preview.y2 * scale}
+              stroke={props.lineStyle?.color || '#dc2626'}
+              strokeWidth={Math.max(1, (Number(props.lineStyle?.thickness) || 2) * scale)}
+              strokeLinecap="round"
+              strokeDasharray="6 4"
+            />
+          </svg>
+        )}
+        {preview && preview.kind === 'rect' && (
           <div
             className="ann-preview"
             style={{
@@ -368,7 +446,10 @@ export default function PageCanvas(props) {
               top: preview.y * scale,
               width: preview.w * scale,
               height: preview.h * scale,
-              background: hexToRgba(props.rectStyle.color, Math.max(0.15, props.rectStyle.opacity)),
+              background: preview.highlight
+                ? hexToRgba(props.highlightStyle?.color || '#fde047', Math.max(0.2, props.highlightStyle?.opacity ?? 0.4))
+                : hexToRgba(props.rectStyle.color, Math.max(0.15, props.rectStyle.opacity)),
+              borderColor: preview.highlight ? 'transparent' : props.rectStyle.borderColor || undefined,
             }}
           />
         )}

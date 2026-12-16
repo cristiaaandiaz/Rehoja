@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { buildPdf, sanitizeText } from '../src/lib/export.js'
-import { drawParams, norm360, rotateAnnRect, viewSize } from '../src/lib/coords.js'
+import { drawParams, makeLineGeom, norm360, rotateAnnRect, viewSize } from '../src/lib/coords.js'
 
 let passed = 0
 function ok(cond, msg) {
@@ -125,6 +125,10 @@ const anns = [
   { id: 'a8', pageId: 'p9', type: 'text', x: 12, y: 14, w: 150, h: 20, text: 'ROT180', fontFamily: 'helvetica', fontSize: 10, bold: false, color: '#000000', opacity: 1 },
   // anotación rota a propósito: debe generar un aviso, no romper la exportación
   { id: 'bad', pageId: 'p9', type: 'image', x: 0, y: 0, w: 10, h: 10, mime: 'image/png', bytes: new Uint8Array([1, 2, 3]), opacity: 1 },
+  // línea sobre la página en blanco (que no tiene contenido original)
+  { id: 'line1', pageId: 'p8', type: 'line', ...makeLineGeom(20, 40, 140, 100), color: '#112233', thickness: 3, opacity: 1 },
+  // rectángulo con borde
+  { id: 'border1', pageId: 'p8', type: 'rect', x: 300, y: 500, w: 120, h: 60, color: '#ffffff', opacity: 0.2, borderColor: '#ff0000', borderWidth: 4 },
 ]
 
 const { bytes, warnings } = await buildPdf({
@@ -133,8 +137,10 @@ const { bytes, warnings } = await buildPdf({
   anns,
   options: {
     title: 'Prueba',
+    metadata: { title: 'Prueba', author: 'Cristian Camilo', subject: 'Documento de prueba', keywords: 'pdf, pruebas' },
     watermark: { text: 'BORRADOR', size: 40, opacity: 0.3, color: '#7f7f7f' },
     pageNumbers: { enabled: true, format: 'Página {n} de {total}', position: 'right', size: 10, color: '#444444' },
+    footer: { text: '{title} · pág. {n}/{total}', position: 'footer', align: 'left', size: 9, color: '#222222' },
   },
 })
 ok(bytes instanceof Uint8Array && bytes.length > 1000, 'buildPdf devuelve bytes')
@@ -247,11 +253,46 @@ const findText = (items, needle) => items.find((it) => it.str.includes(needle))
   ok(near(cropSrc.transform[4], 100, 1) && near(cropSrc.transform[5], 10, 1), `p7: contenido rotado 270 en (${cropSrc.transform[4].toFixed(1)}, ${cropSrc.transform[5].toFixed(1)})`)
 }
 
-// Página 8: en blanco + numeración + marca de agua
+// Página 8: en blanco + numeración + marca de agua + pie de texto + línea + rectángulo con borde
 {
-  const { items } = await textItems(8)
-  ok(findText(items, 'Página 8 de 9'), 'p8: numeración presente en página en blanco')
+  const { p, items } = await textItems(8)
+  const num = findText(items, 'Página 8 de 9')
+  ok(num, 'p8: numeración presente en página en blanco')
+  ok(near(num.transform[5], 22 + 15, 0.6), `p8: la numeración sube para no solaparse con el pie (y=${num.transform[5].toFixed(1)})`)
   ok(findText(items, 'BORRADOR'), 'p8: marca de agua presente')
+  const foot = findText(items, 'Prueba · pág. 8/9')
+  ok(foot, 'p8: pie de texto libre con {title}, {n} y {total} presente')
+  ok(near(foot.transform[4], 22, 0.6) && near(foot.transform[5], 22, 0.6), `p8: pie alineado a la izquierda abajo (${foot.transform[4].toFixed(1)}, ${foot.transform[5].toFixed(1)})`)
+  const ops = await p.getOperatorList()
+  ok(ops.fnArray.includes(pdfjs.OPS.constructPath), 'p8: la línea y el borde se dibujan como trazos vectoriales')
+}
+
+// Pie/encabezado en la parte superior y centrado
+{
+  const header = await buildPdf({
+    sources: { A: { bytes: bytesA, name: 'a.pdf' } },
+    pages: [page('h1', metaA1, 0, 'A', 0)],
+    anns: [],
+    options: { footer: { text: 'ENCABEZADO {n}/{total}', position: 'header', align: 'center', size: 8, color: '#000000' } },
+  })
+  const hd = await pdfjs.getDocument({ data: header.bytes.slice(), verbosity: 0 }).promise
+  const hp = await hd.getPage(1)
+  const hitems = (await hp.getTextContent()).items.filter((it) => it.str !== undefined)
+  const h = findText(hitems, 'ENCABEZADO 1/1')
+  ok(h, 'encabezado de texto libre presente')
+  ok(near(h.transform[5], 300 - 22 - 8, 0.8), `encabezado situado arriba (y=${h.transform[5].toFixed(1)})`)
+  ok(near(h.transform[4] + h.width / 2, 100, 1.5), `encabezado centrado (centro=${(h.transform[4] + h.width / 2).toFixed(1)})`)
+  const c = await PDFDocument.load(header.bytes)
+  ok(c.getTitle() === 'Documento editado' && !c.getAuthor(), 'metadatos por defecto cuando no se indican')
+}
+
+// Metadatos del documento
+{
+  const reopenedMeta = await PDFDocument.load(bytes)
+  ok(reopenedMeta.getTitle() === 'Prueba', 'título del documento')
+  ok(reopenedMeta.getAuthor() === 'Cristian Camilo', 'autor del documento')
+  ok(reopenedMeta.getSubject() === 'Documento de prueba', 'asunto del documento')
+  ok((reopenedMeta.getKeywords() || '').includes('pruebas'), 'palabras clave del documento')
 }
 
 // Página 9: rotación 180 del usuario

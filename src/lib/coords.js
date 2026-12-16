@@ -43,6 +43,53 @@ export function rotateAnnRect(a, oldW, oldH) {
   return { x, y, w: a.h, h: a.w }
 }
 
+/**
+ * Geometría de una línea guardada como caja (x, y, w, h) + extremos
+ * normalizados (u1, v1) y (u2, v2) dentro de esa caja. Así se puede mover,
+ * redimensionar y rotar con la misma lógica que un rectángulo.
+ */
+export function makeLineGeom(x1, y1, x2, y2) {
+  let x = Math.min(x1, x2)
+  let y = Math.min(y1, y2)
+  let w = Math.abs(x2 - x1)
+  let h = Math.abs(y2 - y1)
+  if (w < 1) {
+    x -= 0.5
+    w = 1
+  }
+  if (h < 1) {
+    y -= 0.5
+    h = 1
+  }
+  return {
+    x,
+    y,
+    w,
+    h,
+    u1: (x1 - x) / w,
+    v1: (y1 - y) / h,
+    u2: (x2 - x) / w,
+    v2: (y2 - y) / h,
+  }
+}
+
+/** Extremos absolutos (espacio de vista) de una anotación de tipo línea. */
+export function lineEndpoints(a) {
+  return {
+    x1: a.x + (a.u1 ?? 0) * a.w,
+    y1: a.y + (a.v1 ?? 0) * a.h,
+    x2: a.x + (a.u2 ?? 1) * a.w,
+    y2: a.y + (a.v2 ?? 1) * a.h,
+  }
+}
+
+/** Rota un punto normalizado (u, v) dentro de su caja `steps` cuartos de vuelta horarios. */
+export function rotateUnitPoint(u, v, steps = 1) {
+  let p = { u, v }
+  for (let i = 0; i < ((steps % 4) + 4) % 4; i++) p = { u: 1 - p.v, v: p.u }
+  return p
+}
+
 export const clamp = (v, min, max) => Math.min(max, Math.max(min, v))
 
 /**

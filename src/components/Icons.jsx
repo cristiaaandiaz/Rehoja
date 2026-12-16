@@ -147,3 +147,35 @@ export const IconBold = (p) => (
     <path d="M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z" />
   </Svg>
 )
+export const IconHighlight = (p) => (
+  <Svg {...p}>
+    <path d="M9 15l-4 4h7l3-3" />
+    <path d="M11 14L5.5 8.5a2 2 0 010-2.8l2.2-2.2a2 2 0 012.8 0L16 9l-2 2-3-3" />
+    <path d="M14 9l4.5 4.5a2 2 0 010 2.8L16 19l-5-5" />
+  </Svg>
+)
+export const IconLine = (p) => (
+  <Svg {...p}>
+    <path d="M5 19L19 5" />
+    <circle cx="5" cy="19" r="1.6" />
+    <circle cx="19" cy="5" r="1.6" />
+  </Svg>
+)
+export const IconForm = (p) => (
+  <Svg {...p}>
+    <rect x="4" y="3" width="16" height="18" rx="2" />
+    <path d="M8 8h8M8 12h8M8 16h4" />
+  </Svg>
+)
+export const IconDownload = (p) => (
+  <Svg {...p}>
+    <path d="M12 3v11M8 10l4 4 4-4" />
+    <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+  </Svg>
+)
+export const IconHeader = (p) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="16" height="16" rx="2" />
+    <path d="M8 8h8M8 12h8M8 16h5" />
+  </Svg>
+)

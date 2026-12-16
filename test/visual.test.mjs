@@ -14,10 +14,11 @@ import { createCanvas } from '@napi-rs/canvas'
 import { PDFDocument } from 'pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { buildPdf } from '../src/lib/export.js'
+import { findChrome } from './chrome.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'editor-pdf-visual-'))
-const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+const CHROME = findChrome()
 const SCALE = 1.5
 
 let checks = 0

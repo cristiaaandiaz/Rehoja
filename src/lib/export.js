@@ -1,34 +1,19 @@
 // Generación del PDF final con pdf-lib. Módulo puro (sin DOM) para poder
 // probarlo en Node con `npm test`.
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
-import { drawParams, hexToRgb01, norm360, viewSize } from './coords.js'
+import { LineCapStyle, PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
+import { drawParams, hexToRgb01, lineEndpoints, norm360, viewSize } from './coords.js'
+import { fillFormPdf, hasFormValues } from './forms.js'
+import { fillTokens, sanitizeText } from './text.js'
+
+export { sanitizeText }
+
+const clampCoord = (v, max) => Math.min(max, Math.max(0, Number(v) || 0))
 
 export const FONT_OPTIONS = [
   { id: 'helvetica', label: 'Helvetica (sans)', normal: StandardFonts.Helvetica, bold: StandardFonts.HelveticaBold },
   { id: 'times', label: 'Times (serif)', normal: StandardFonts.TimesRoman, bold: StandardFonts.TimesRomanBold },
   { id: 'courier', label: 'Courier (mono)', normal: StandardFonts.Courier, bold: StandardFonts.CourierBold },
 ]
-
-// Caracteres "extra" de WinAnsi que sí soportan las fuentes estándar.
-const WINANSI_EXTRA = new Set([
-  0x20ac, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152,
-  0x017d, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a,
-  0x0153, 0x017e, 0x0178,
-])
-
-/** Deja solo caracteres que las fuentes estándar (WinAnsi) pueden dibujar. */
-export function sanitizeText(text) {
-  let out = ''
-  for (const ch of String(text ?? '')) {
-    const c = ch.codePointAt(0)
-    if (ch === '\n' || ch === '\t') {
-      out += ch
-      continue
-    }
-    if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) || WINANSI_EXTRA.has(c)) out += ch
-  }
-  return out
-}
 
 function breakToken(token, font, size, maxWidth) {
   const parts = []
@@ -96,9 +81,13 @@ export function wrapText(text, font, size, maxWidth) {
  * sources: { [id]: { bytes: Uint8Array } }
  * pages:   [{ id, sourceId, srcIndex, blank, w0, h0, srcRotate, rot, view }]
  *          `view` = [left, bottom, right, top] del CropBox en el PDF origen.
- * anns:    [{ id, pageId, type: 'text'|'image'|'rect', ... }] en espacio de vista
+ * anns:    [{ id, pageId, type: 'text'|'image'|'rect'|'line', ... }] en espacio de vista
  *          (origen arriba-izquierda de la página ya rotada).
- * options: { title, watermark, pageNumbers }
+ * options: { title, watermark, pageNumbers, footer, metadata,
+ *            forms: { [sourceId]: { [fieldName]: value } } }
+ *
+ * Los formularios AcroForm de cada PDF de origen se rellenan y se aplanan
+ * antes de incrustar sus páginas; así el resultado es estático y fiel.
  */
 export async function buildPdf({ sources = {}, pages = [], anns = [], options = {} }) {
   if (!pages.length) throw new Error('El documento no tiene páginas.')
@@ -106,9 +95,21 @@ export async function buildPdf({ sources = {}, pages = [], anns = [], options = 
   const warnings = []
   const out = await PDFDocument.create()
   const srcDocs = {}
+  const forms = options.forms || {}
   for (const [id, src] of Object.entries(sources)) {
     try {
-      srcDocs[id] = await PDFDocument.load(src.bytes, { ignoreEncryption: true, updateMetadata: false })
+      let srcBytes = src.bytes
+      const values = forms[id]
+      if (hasFormValues(values)) {
+        try {
+          const filled = await fillFormPdf(src.bytes, values)
+          srcBytes = filled.bytes
+          for (const w of filled.warnings) warnings.push(w)
+        } catch (err) {
+          warnings.push(`No se pudieron aplicar los campos del formulario de "${src.name ?? id}": ${err.message}`)
+        }
+      }
+      srcDocs[id] = await PDFDocument.load(srcBytes, { ignoreEncryption: true, updateMetadata: false })
     } catch (err) {
       warnings.push(`No se pudo leer el PDF de origen "${src.name ?? id}": ${err.message}`)
     }
@@ -209,6 +210,20 @@ export async function buildPdf({ sources = {}, pages = [], anns = [], options = 
       return
     }
 
+    if (a.type === 'line') {
+      const color = hexToRgb01(a.color)
+      const { x1, y1, x2, y2 } = lineEndpoints(a)
+      page.drawLine({
+        start: { x: clampCoord(x1, pageWidth), y: toY(clampCoord(y1, pageHeight)) },
+        end: { x: clampCoord(x2, pageWidth), y: toY(clampCoord(y2, pageHeight)) },
+        thickness: Math.max(0.5, Number(a.thickness) || 2),
+        color: rgb(color.r, color.g, color.b),
+        opacity: a.opacity ?? 1,
+        lineCap: LineCapStyle.Round,
+      })
+      return
+    }
+
     if (a.type === 'image') {
       if (!a.bytes || !a.bytes.length) return
       let img
@@ -269,24 +284,60 @@ export async function buildPdf({ sources = {}, pages = [], anns = [], options = 
     }
   }
 
+  const allPages = out.getPages()
+  const meta = options.metadata || {}
+  const docTitle = String(meta.title || options.title || '').trim()
+
+  // Pie de página o encabezado de texto libre. Admite {n}, {total} y {title}.
+  const footer = options.footer
+  const footerText = footer && String(footer.text || '').trim() ? sanitizeText(footer.text) : ''
+  if (footerText) {
+    const font = await getFont('helvetica', false)
+    const size = Math.max(5, Number(footer.size) || 10)
+    const color = hexToRgb01(footer.color || '#444444')
+    const margin = 22
+    allPages.forEach((page, i) => {
+      const label = fillTokens(footerText, { n: i + 1, total: allPages.length, title: sanitizeText(docTitle) })
+      const w = font.widthOfTextAtSize(label, size)
+      const { width, height } = page.getSize()
+      const pos = footer.position === 'header' ? 'header' : 'footer'
+      const align = footer.align || 'center'
+      const x = align === 'left' ? margin : align === 'right' ? width - w - margin : (width - w) / 2
+      const y = pos === 'header' ? height - margin - size : margin
+      page.drawText(label, { x, y, size, font, color: rgb(color.r, color.g, color.b), opacity: footer.opacity ?? 1 })
+    })
+  }
+
   const pn = options.pageNumbers
   if (pn && pn.enabled) {
     const font = await getFont('helvetica', false)
     const size = Math.max(5, Number(pn.size) || 10)
     const color = hexToRgb01(pn.color || '#444444')
     const margin = 22
-    const all = out.getPages()
-    all.forEach((page, i) => {
-      const label = (pn.format || '{n} / {total}').replace('{n}', String(i + 1)).replace('{total}', String(all.length))
+    // Si hay un pie de texto libre, la numeración sube un poco para no solaparse.
+    const footerOnBottom = !!footerText && footer.position !== 'header'
+    const region = footerOnBottom && pn.position !== 'header' ? margin + 15 : margin
+    allPages.forEach((page, i) => {
+      const label = fillTokens(pn.format || '{n} / {total}', { n: i + 1, total: allPages.length, title: docTitle })
       const w = font.widthOfTextAtSize(label, size)
-      const { width } = page.getSize()
+      const { width, height } = page.getSize()
       const x = pn.position === 'left' ? margin : pn.position === 'right' ? width - w - margin : (width - w) / 2
-      page.drawText(label, { x, y: margin, size, font, color: rgb(color.r, color.g, color.b) })
+      const header = pn.position === 'header'
+      const y = header ? height - (footerText && footer.position === 'header' ? margin + 15 : margin) : region
+      page.drawText(label, { x, y, size, font, color: rgb(color.r, color.g, color.b) })
     })
   }
 
   try {
-    out.setTitle(options.title || 'Documento editado')
+    out.setTitle(docTitle || 'Documento editado')
+    if (meta.author) out.setAuthor(String(meta.author))
+    if (meta.subject) out.setSubject(String(meta.subject))
+    if (meta.keywords) {
+      const keywords = Array.isArray(meta.keywords)
+        ? meta.keywords
+        : String(meta.keywords).split(',').map((k) => k.trim()).filter(Boolean)
+      if (keywords.length) out.setKeywords(keywords)
+    }
     out.setProducer('Rehoja (pdf-lib)')
     out.setCreator('Rehoja')
     out.setModificationDate(new Date())
