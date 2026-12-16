@@ -6,17 +6,20 @@
 - **[pdf.js](https://mozilla.github.io/pdf.js/)** (Mozilla) — visualización y miniaturas.
 - **React + Vite** — interfaz.
 
-> La carpeta del proyecto en disco sigue llamándose `editor-pdf`; el nombre del repositorio y de la app es **Rehoja**.
+> Repositorio: <https://github.com/cristiaaandiaz/Rehoja>
 
 ## Cómo usarlo
 
 Requisitos: Node.js 20 o superior (probado con Node 26).
 
 ```bash
-cd editor-pdf
+git clone https://github.com/cristiaaandiaz/Rehoja.git
+cd Rehoja
 npm install        # solo la primera vez
 npm run dev        # abre la app en http://localhost:5173
 ```
+
+En Windows también puedes hacer doble clic en `Iniciar Editor PDF.cmd` (instala las dependencias la primera vez y arranca la app).
 
 Para generar la versión de producción:
 
